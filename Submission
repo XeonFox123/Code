@@ -1,0 +1,252 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
+local ContentProvider = game:GetService("ContentProvider")
+local player = Players.LocalPlayer
+local uis = game:GetService("UserInputService")
+local Info = require(game:GetService("ReplicatedStorage").Info)
+local cd = false
+local dur = 10
+
+local char = player.Character or player.CharacterAdded:Wait()
+local humanoid = char:WaitForChild("Humanoid")
+local animator = humanoid:WaitForChild("Animator")
+local UserInputService = game:GetService("UserInputService")
+local roll = Instance.new("Animation")
+roll.AnimationId = "rbxassetid://120255248899920"
+local roll = animator:LoadAnimation(roll)
+local player = Players.LocalPlayer
+local char = player.Character or player.CharacterAdded:Wait()
+local humanoid = char:WaitForChild("Humanoid")
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if Info.Stunned then return end
+
+	if input.KeyCode == Enum.KeyCode.Q and not cd then
+		local moveDirection = humanoid.MoveDirection
+
+		local dashPower = 100
+		char.Torso.Velocity = moveDirection.Unit * dashPower
+		roll:Play()
+		cd = true
+		task.delay(dur, function()
+			cd = false
+		end)
+		print("Dashing in direction:", moveDirection)
+	end
+end)
+---------------------------------------------- Dash Script
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
+local ContentProvider = game:GetService("ContentProvider")
+local UserInputService = game:GetService("UserInputService")
+local player = Players.LocalPlayer
+local Info = require(ReplicatedStorage:WaitForChild("Info"))
+local tool = script.Parent
+local handle = tool:WaitForChild("Handle")
+local char = player.Character or player.CharacterAdded:Wait()
+local humanoid = char:WaitForChild("Humanoid")
+local animator = humanoid:WaitForChild("Animator")
+local idle = tool.Animations.Idle
+local Idle = animator:LoadAnimation(idle)
+local high = ReplicatedStorage.Highlight
+
+local motor6d
+
+local function attachSword(character)
+	local rightArm = character:FindFirstChild("Right Arm")
+	if not rightArm then return end
+
+	local existingGrip = rightArm:FindFirstChild("RightGrip")
+	if existingGrip then existingGrip:Destroy() end
+
+	motor6d = Instance.new("Motor6D")
+	motor6d.Name = "CustomSwordWeld"
+	motor6d.Part0 = rightArm
+	motor6d.Part1 = handle
+	motor6d.C0 = CFrame.new(0, 0, 0)
+	motor6d.C1 = tool.Grip * CFrame.Angles(0,math.rad(90),0)
+	motor6d.Parent = rightArm
+end
+
+local function detachSword()
+	if motor6d then
+		motor6d:Destroy()
+		motor6d = nil
+	end
+end
+
+local slashSound = tool.Sounds:WaitForChild("SLASH")
+local hitSound = tool.Sounds:WaitForChild("slash")
+
+local attackAnims = {
+	tool.Animations.M1,
+	tool.Animations.M2,
+	tool.Animations.M3
+}
+
+
+for i, anim in ipairs(attackAnims) do
+	ContentProvider:PreloadAsync({anim})
+	attackAnims[i] = animator:LoadAnimation(anim)
+end
+
+local chargeAnim = animator:LoadAnimation(tool.Animations.Charge)
+local idleAnim = animator:LoadAnimation(tool.Animations.Idle)
+
+local attackIndex = 1
+local cooldown = false
+local comboResetTime = 2.5
+local comboEndTime = 2.5
+
+local function PerformHitbox(damage)
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+
+	local regionCenter = root.CFrame * CFrame.new(0, 0, -3)
+	local regionSize = Vector3.new(4, 4, 4)
+
+	local overlapParams = OverlapParams.new()
+	overlapParams.FilterType = Enum.RaycastFilterType.Exclude
+	overlapParams.FilterDescendantsInstances = {char}
+
+	local parts = workspace:GetPartBoundsInBox(regionCenter, regionSize, overlapParams)
+	local damaged = {}
+
+	for _, part in ipairs(parts) do
+		local targetChar = part:FindFirstAncestorWhichIsA("Model")
+		local targetHum = targetChar and targetChar:FindFirstChild("Humanoid")
+
+		if targetHum and not damaged[targetHum] and targetChar ~= char then
+			
+		
+			
+			damaged[targetHum] = true
+			hitSound:Play()
+			humanoid.Stunned.Value = true
+			humanoid.WalkSpeed = 5
+			task.delay(1,function()
+				humanoid.WalkSpeed = 16
+			end)
+			ReplicatedStorage.DealDamage:FireServer(targetChar, damage)
+		end
+	end
+
+	local debugPart = Instance.new("Part")
+	debugPart.Size = regionSize
+	debugPart.CFrame = regionCenter
+	debugPart.Anchored = true
+	debugPart.CanCollide = false
+	debugPart.Transparency = 0.7
+	debugPart.BrickColor = BrickColor.Red()
+	debugPart.Material = Enum.Material.ForceField
+	debugPart.Parent = workspace
+	game.Debris:AddItem(debugPart, 0.2)
+end
+
+
+local function playAttack()
+	if cooldown then return end
+	if Info.Stunned then return end
+	if Idle then
+		Idle:Stop()
+	end
+
+	local anim = attackAnims[attackIndex]
+	if not anim then return end
+
+	cooldown = true
+	anim:Play()
+	anim:AdjustSpeed(0.8)
+	slashSound:Play()
+	humanoid.WalkSpeed = 3
+
+	task.delay(0.2, function()
+		local damage = ({4, 4, 4})[attackIndex]
+		PerformHitbox(damage)
+	end)
+
+	task.delay(anim.Length, function()
+		humanoid.WalkSpeed = 16
+	end)
+
+	attackIndex += 1
+	if attackIndex > #attackAnims then
+		
+		attackIndex = 1
+		task.delay(attackAnims[3].Length, function()
+			Idle:Play()
+		end)
+		task.wait(comboEndTime)
+		cooldown = false
+		
+		
+	else
+		task.delay(anim.Length + 0.1, function()
+			cooldown = false
+			Idle:Play()
+		end)
+	end
+
+	task.delay(comboResetTime, function()
+		if cooldown == false then
+			attackIndex = 1
+		end
+	end)
+end
+
+
+
+tool.Activated:Connect(playAttack)
+
+tool.Equipped:Connect(function()
+	local character = player.Character or player.CharacterAdded:Wait()
+	Info.Setup(character)
+	attachSword(character)
+	Idle:Play()
+end)
+tool.Unequipped:Connect(function()
+	Idle:Stop()
+end)
+
+tool.Unequipped:Connect(function()
+	detachSword()
+	idleAnim:Stop()
+end)
+
+UserInputService.InputBegan:Connect(function(input, processed)
+	if processed then return end
+	if Info.Stunned then return end
+
+	if input.KeyCode == Enum.KeyCode.E then
+		if cooldown then return end
+		cooldown = true
+		Idle:Stop()
+	end
+end)
+---------------------------------------------- Combat Script
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local dealDamageEvent = ReplicatedStorage:WaitForChild("DealDamage")
+local player = game:GetService("Players")
+
+
+local camera = workspace.CurrentCamera
+local lookDirection = camera.CFrame.LookVector
+
+dealDamageEvent.OnServerEvent:Connect(function(player, target, damage)
+	if typeof(target) ~= "Instance" or not target:IsA("Model") then return end
+
+	local humanoid = target:FindFirstChild("Humanoid")
+	if not humanoid or humanoid.Health <= 0 then return end
+
+	-- Optional anti-abuse check
+	local char = player.Character
+	if not char or (char.PrimaryPart.Position - target.PrimaryPart.Position).Magnitude > 10 then
+		return
+	end
+	if not humanoid or humanoid.Health <= 0 then return end
+	if not damage or typeof(damage) ~= "number" then return end
+
+	humanoid:TakeDamage(damage)
+end)
