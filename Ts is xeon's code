@@ -1,0 +1,226 @@
+-- Services
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ContentProvider = game:GetService("ContentProvider")
+
+-- Modules
+local TowerDefs = require(ReplicatedStorage.Shared.TowerDefs)
+local TowerActions = require(ReplicatedStorage.Shared.TowerActions)
+
+-- Remote Events for tower placement and refunding
+local PlaceEvent = ReplicatedStorage:WaitForChild("Events"):WaitForChild("PlaceTower")
+local RefundEvent = ReplicatedStorage:WaitForChild("Events"):FindFirstChild("RefundTower")
+if not RefundEvent then
+	RefundEvent = Instance.new("RemoteEvent")
+	RefundEvent.Name = "RefundTower"
+	RefundEvent.Parent = ReplicatedStorage:WaitForChild("Events")
+end
+
+-- Folder to store all towers in the Workspace
+local towersFolder = Workspace:FindFirstChild("Towers")
+if not towersFolder then
+	towersFolder = Instance.new("Folder")
+	towersFolder.Name = "Towers"
+	towersFolder.Parent = Workspace
+end
+
+-- Debug flag to enable printing of debug messages
+local DEBUG = false
+
+-- Helper function to print debug messages only if DEBUG is true
+local function log(...)
+	if DEBUG then
+		print("[TowerManager]", ...)
+	end
+end
+
+-- Function to validate all Motor6D joints in a tower model
+-- Ensures that no motor is missing Part0 or Part1, which can cause animation or rotation issues
+local function validateMotors(model: Model)
+	for _, motor in ipairs(model:GetDescendants()) do
+		if motor:IsA("Motor6D") then
+			if not motor.Part0 or not motor.Part1 then
+				warn("Warning: Motor6D in tower model '" .. model.Name .. "' is missing Part0 or Part1")
+			end
+		end
+	end
+end
+
+-- Function to get the lane value associated with a tile
+-- Returns 1 if no lane is found or if the tile is invalid
+local function getLaneValue(tile: BasePart?): number
+	if not tile or not tile.Parent then
+		return 1
+	end
+	local laneValue = tile.Parent:FindFirstChildWhichIsA("IntValue")
+	return laneValue and laneValue.Value or 1
+end
+
+-- Function to correctly position a tower model on top of a tile
+-- Adjusts the tower's Y position based on the tile height and tower height
+local function positionTower(tower: Model, tile: BasePart)
+	if not tower.PrimaryPart then
+		tower.PrimaryPart = tower:FindFirstChild("HumanoidRootPart") or tower:FindFirstChildWhichIsA("BasePart")
+	end
+
+	local topOfTileY = tile.Position.Y + tile.Size.Y / 2
+	local towerHeight = tower:GetExtentsSize().Y
+	tower:PivotTo(CFrame.new(tile.Position.X, topOfTileY + towerHeight / 2, tile.Position.Z))
+end
+
+-- Function to handle refunding a tower to a player
+-- Refunds a portion of the tower cost and frees up the tile
+local function refundTower(player: Player, tower: Model)
+	if not (player and tower and tower:IsDescendantOf(towersFolder)) then
+		return
+	end
+
+	local towerType = tower:GetAttribute("TowerType")
+	local towerDef = TowerDefs[towerType]
+	if not towerDef then
+		return
+	end
+
+	-- Refund 60% of the tower's cost
+	local refundAmount = math.floor((towerDef.Cost or 0) * 0.6)
+
+	local leaderstats = player:FindFirstChild("leaderstats")
+	if leaderstats then
+		local cash = leaderstats:FindFirstChild("Cash")
+		if cash then
+			cash.Value += refundAmount
+		end
+	end
+
+	-- Mark the tile as unoccupied
+	local tile = tower:GetAttribute("Tile")
+	if tile and tile:IsA("BasePart") then
+		local occupiedFlag = tile:FindFirstChild("Occupied")
+		if occupiedFlag then
+			occupiedFlag.Value = false
+		end
+	end
+
+	-- Remove the tower from the Workspace
+	tower:Destroy()
+	log("Refunded tower", towerType, "for player", player.Name)
+end
+
+-- Connect the refund function to the RefundEvent
+RefundEvent.OnServerEvent:Connect(refundTower)
+
+-- Helper function to set up the tower model after placement
+local function setupTowerModel(player: Player, tower: Model, tile: BasePart, towerDef)
+	-- Validate any Motor6Ds to avoid broken animations
+	validateMotors(tower)
+
+	-- Loop through all parts in the tower and configure physics properties
+	for _, part in ipairs(tower:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.Anchored = part.Name == "HumanoidRootPart" -- anchor only the root part
+			part.Massless = true -- make physics calculations lighter
+		end
+	end
+
+	-- Store the tower owner
+	local ownerValue = Instance.new("ObjectValue")
+	ownerValue.Name = "Owner"
+	ownerValue.Value = player
+	ownerValue.Parent = tower
+
+	-- Store the lane the tower is in
+	local laneValue = Instance.new("IntValue")
+	laneValue.Name = "Lane"
+	laneValue.Value = getLaneValue(tile)
+	laneValue.Parent = tower
+
+	-- Position the tower on the tile
+	positionTower(tower, tile)
+
+	-- Handle animations
+	local humanoid = tower:FindFirstChildOfClass("Humanoid")
+	local animator
+	if humanoid then
+		animator = humanoid:FindFirstChildOfClass("Animator") or Instance.new("Animator", humanoid)
+	else
+		local animController = Instance.new("AnimationController", tower)
+		animator = Instance.new("Animator", animController)
+	end
+
+	if towerDef.IdleAnim and towerDef.EquipAnim and animator then
+		ContentProvider:PreloadAsync({towerDef.IdleAnim, towerDef.EquipAnim})
+
+		local okIdle, idleAnim = pcall(function() return animator:LoadAnimation(towerDef.IdleAnim) end)
+		local okEquip, equipAnim = pcall(function() return animator:LoadAnimation(towerDef.EquipAnim) end)
+
+		if okIdle and okEquip and idleAnim and equipAnim then
+			-- Play the equip animation once
+			equipAnim:Play()
+			task.wait(equipAnim.Length)
+
+			-- Start the idle animation looping
+			idleAnim.Looped = true
+			idleAnim:Play()
+		else
+			warn("Animations missing or failed to load for tower:", towerDef.Name)
+		end
+	end
+
+	-- Optional placement visual effects
+	if towerDef.PlaceEffect then
+		local effect = towerDef.PlaceEffect:Clone()
+		effect.Parent = Workspace
+		effect.Position = tile.Position + Vector3.new(0, 2, 0)
+		effect:Emit(10)
+		game.Debris:AddItem(effect, 2)
+	end
+
+	-- Start tower's attack or action loop
+	task.spawn(function()
+		while tower.Parent do
+			task.wait(towerDef.Cd or 1)
+			local actionFunc = TowerActions[towerDef.Type]
+			if actionFunc then
+				actionFunc(tower, towerDef)
+			end
+		end
+	end)
+end
+
+-- Main function to handle tower placement by a player
+local function placeTower(player: Player, tile: BasePart, towerName: string)
+	if not (player and tile and towerName) then
+		return
+	end
+
+	local towerDef = TowerDefs[towerName]
+	if not towerDef or not towerDef.Model then
+		warn("Invalid tower definition:", towerName)
+		return
+	end
+
+	-- Prevent placing on an occupied tile
+	local occupied = tile:FindFirstChild("Occupied")
+	if occupied and occupied.Value then
+		return
+	end
+
+	if not occupied then
+		occupied = Instance.new("BoolValue")
+		occupied.Name = "Occupied"
+		occupied.Parent = tile
+	end
+	occupied.Value = true
+
+	-- Clone and parent the tower model
+	local tower = towerDef.Model:Clone()
+	tower.Parent = towersFolder
+	tower:SetAttribute("TowerType", towerName)
+	tower:SetAttribute("Tile", tile)
+
+	-- Configure the tower model
+	setupTowerModel(player, tower, tile, towerDef)
+end
+
+-- Connect the placeTower function to the PlaceEvent
+PlaceEvent.OnServerEvent:Connect(placeTower)
